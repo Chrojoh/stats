@@ -272,6 +272,13 @@
             border-bottom: 3px solid #28a745;
         }
 
+        .judge-status-yellow { background: #fff3cd !important; color: #856404 !important; font-weight: 700; }
+        .judge-status-red { background: #f8d7da !important; color: #842029 !important; font-weight: 700; }
+        .judge-note { padding: 14px 18px; background: #f8f9fa; border-left: 4px solid #667eea; margin: 15px 0; border-radius: 6px; }
+        .judge-search { padding: 10px 12px; width: min(100%, 360px); border: 1px solid #ced4da; border-radius: 6px; margin: 12px 0; }
+        .judge-table-wrap { overflow-x: auto; }
+        .judge-possible { font-size: .9em; color: #6c757d; }
+
         .content {
             padding: 30px;
             display: none;
@@ -715,7 +722,7 @@
                 📥 Export Current Tab to Excel
             </button>
             <button class="export-btn export-all-btn" onclick="exportAllTabs()">
-                📥 Export Both Tabs to Excel
+                📥 Export All Tabs to Excel
             </button>
         </div>
 
@@ -1986,6 +1993,113 @@ function resetComparisonFilters() {
             return html;
         }
 
+        // Judge activity: based on every valid trialing record, not just achievements.
+        const judgeNicknameGroups = [
+            ['becky', 'rebecca'], ['beck', 'rebecca'], ['deb', 'deborah'], ['debbie', 'deborah'],
+            ['liz', 'elizabeth'], ['lizzy', 'elizabeth'], ['beth', 'elizabeth'], ['ellie', 'elizabeth'],
+            ['kate', 'katherine'], ['kathy', 'katherine'], ['katie', 'katherine'], ['cathy', 'catherine'],
+            ['jim', 'james'], ['jimmy', 'james'], ['bob', 'robert'], ['bobby', 'robert'],
+            ['bill', 'william'], ['billy', 'william'], ['mike', 'michael'], ['mick', 'michael'],
+            ['dick', 'richard'], ['rick', 'richard'], ['ricki', 'richard'], ['sue', 'susan'],
+            ['jen', 'jennifer'], ['jenny', 'jennifer'], ['maggie', 'margaret'], ['meg', 'margaret'],
+            ['andy', 'andrew'], ['drew', 'andrew'], ['tony', 'anthony'], ['chris', 'christopher']
+        ];
+        function cleanJudgeName(name) {
+            return String(name || '').trim().replace(/\s+/g, ' ').replace(/[.,]/g, '').toLowerCase();
+        }
+        function judgeCanonicalKey(name) {
+            const cleaned = cleanJudgeName(name);
+            const parts = cleaned.split(' ').filter(Boolean);
+            if (!parts.length) return '';
+            const first = parts[0];
+            const last = parts[parts.length - 1];
+            let canonicalFirst = first;
+            for (const group of judgeNicknameGroups) {
+                if (group.includes(first)) { canonicalFirst = group[group.length - 1]; break; }
+            }
+            return `${canonicalFirst}|${last}`;
+        }
+        function getJudgeActivityData() {
+            const now = new Date();
+            const cutoff = new Date(now.getFullYear() - 3, now.getMonth(), now.getDate());
+            const groups = new Map();
+            trialingData.forEach(record => {
+                const date = record.date instanceof Date ? record.date : (record.date ? new Date(record.date) : null);
+                const rawName = String(record.judge || '').trim();
+                if (!rawName || !date || isNaN(date.getTime()) || date < cutoff || date > now) return;
+                const key = judgeCanonicalKey(rawName);
+                if (!key) return;
+                if (!groups.has(key)) groups.set(key, { key, names: new Set(), dates: [], records: 0 });
+                const item = groups.get(key);
+                item.names.add(rawName);
+                item.dates.push(date);
+                item.records++;
+            });
+            const rows = [...groups.values()].map(item => {
+                const dates = item.dates.sort((a,b) => a-b);
+                const last = dates[dates.length - 1];
+                const first = dates[0];
+                const months = Math.max(0, (now.getFullYear()-last.getFullYear())*12 + now.getMonth()-last.getMonth() - (now.getDate()<last.getDate()?1:0));
+                return { ...item, names: [...item.names].sort(), displayName: [...item.names].sort((a,b)=>a.length-b.length)[0], first, last, months, uniqueDates: new Set(dates.map(d=>`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`)).size };
+            }).sort((a,b) => b.months-a.months || a.displayName.localeCompare(b.displayName));
+            // Fuzzy/initial variants are suggestions only; they are never silently merged.
+            const suggestions = [];
+            const names = [...new Set(trialingData.map(r=>String(r.judge||'').trim()).filter(Boolean))];
+            for (let i=0;i<names.length;i++) for (let j=i+1;j<names.length;j++) {
+                const a=cleanJudgeName(names[i]), b=cleanJudgeName(names[j]);
+                if (judgeCanonicalKey(names[i])===judgeCanonicalKey(names[j])) continue;
+                const pa=a.split(' '), pb=b.split(' ');
+                const sameLast=pa[pa.length-1]===pb[pb.length-1];
+                const initialMatch=sameLast && pa[0] && pb[0] && (pa[0][0]===pb[0][0]) && (pa[0].length===1 || pb[0].length===1);
+                const score=similarity(a,b);
+                if ((sameLast && score>=0.72) || initialMatch || score>=0.88) {
+                    suggestions.push({a:names[i],b:names[j],score});
+                }
+            }
+            return {rows, suggestions};
+        }
+        function renderJudgeActivityTab() {
+            const {rows, suggestions} = getJudgeActivityData();
+            const fmt = d => d ? d.toLocaleDateString('en-CA') : '-';
+            let html = `<div class="leaderboard"><div class="leaderboard-header"> Judge Activity — Last 3 Years</div><div style="padding:20px;">
+                <div class="judge-note">Shows judges with trial records in the last three-year period. Inactivity is measured in completed calendar months from their most recent trial record. Yellow = 15 to 18 months; red = 19 months or more. Variations of names are grouped where recognized; spelling/initial matches are suggestions only and are not automatically combined. Export to Excel and sorting by name can be done.</div>
+                <p><strong>${rows.length}</strong> judge name groups found. <strong>${rows.reduce((n,r)=>n+r.records,0)}</strong> trial records included.</p>
+                <input class="judge-search" id="judgeSearch" type="search" placeholder="Search judge name…" oninput="filterJudgeRows()">
+                <div class="judge-table-wrap"><table class="leaderboard-table" id="judgeActivityTable"><thead><tr><th>Judge</th><th>Recorded name(s)</th><th>Last Judged</th><th>Months Inactive</th><th>Trial Records</th></tr></thead><tbody>`;
+            rows.forEach(r => {
+                const status = r.months >= 19 ? 'judge-status-red' : (r.months >= 15 ? 'judge-status-yellow' : '');
+                html += `<tr><td>${escapeJudgeHtml(r.displayName)}</td><td>${r.names.length > 1 ? escapeJudgeHtml(r.names.join('; ')) : ''}</td><td>${fmt(r.last)}</td><td class="${status}">${r.months}</td><td>${r.records}</td></tr>`;
+            });
+            html += `</tbody></table></div>`;
+            if (suggestions.length) {
+                html += `<h3 style="margin-top:25px;">Possible spelling / initial matches to review</h3><p class="judge-possible">These are potential matches only. Check these names in the registry and in Data tab in google.</p><ul>`;
+                suggestions.slice(0,100).forEach(x => html += `<li>${escapeJudgeHtml(x.a)} ↔ ${escapeJudgeHtml(x.b)} <span class="judge-possible">(${Math.round(x.score*100)}% text similarity / initial or surname match)</span></li>`);
+                html += `</ul>`;
+            }
+            html += `</div></div>`;
+            return html;
+        }
+        function escapeJudgeHtml(value) {
+            return String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+        function filterJudgeRows() {
+            const q = (document.getElementById('judgeSearch')?.value || '').toLowerCase();
+            document.querySelectorAll('#judgeActivityTable tbody tr').forEach(row => row.style.display = row.textContent.toLowerCase().includes(q) ? '' : 'none');
+        }
+        function getJudgeExportData() {
+            const {rows} = getJudgeActivityData();
+            return [
+                ['Judge','Recorded Name(s)','Last Judged','Months Inactive','Trial Records'],
+                ...rows.map(r => [
+                    r.displayName,
+                    r.names.length > 1 ? r.names.join('; ') : '',
+                    r.last,
+                    r.months,
+                    r.records
+                ])
+            ];
+        }
+
         // Export current tab to Excel
         function exportCurrentTab() {
             const category = currentActiveTab;
@@ -2096,6 +2210,12 @@ function resetComparisonFilters() {
 
     XLSX.utils.book_append_sheet(wb, ws, 'Data Check');
     XLSX.writeFile(wb, `CWAGS_Data_Check_${new Date().toISOString().split('T')[0]}.xlsx`);
+            } else if (category === 'judges') {
+                const wb = XLSX.utils.book_new();
+                const ws = XLSX.utils.aoa_to_sheet([['C-WAGS Judge Activity - Rolling 3 Years'], ['Generated: ' + new Date().toLocaleDateString()], [], ...getJudgeExportData()]);
+                ws['!cols'] = [{wch:24},{wch:38},{wch:16},{wch:16},{wch:14},{wch:18},{wch:16}];
+                XLSX.utils.book_append_sheet(wb, ws, 'Judge Activity');
+                XLSX.writeFile(wb, `CWAGS_Judge_Activity_${new Date().toISOString().split('T')[0]}.xlsx`);
             }
         }
 
@@ -2148,6 +2268,9 @@ function resetComparisonFilters() {
             journalWs['!cols'] = [{ wch: 12 }, { wch: 12 }, { wch: 20 }, { wch: 25 }, { wch: 18 }, { wch: 25 }, { wch: 12 }];
             XLSX.utils.book_append_sheet(wb, journalWs, 'Achievement Journal');
             
+            const judgeWs = XLSX.utils.aoa_to_sheet([['Judge Activity - Rolling 3 Years'], [], ...getJudgeExportData()]);
+            judgeWs['!cols'] = [{wch:24},{wch:38},{wch:16},{wch:16},{wch:14},{wch:18},{wch:16}];
+            XLSX.utils.book_append_sheet(wb, judgeWs, 'Judge Activity');
             XLSX.writeFile(wb, `CWAGS_Stats_All_${new Date().toISOString().split('T')[0]}.xlsx`);
         }
 
@@ -2164,7 +2287,8 @@ function resetComparisonFilters() {
            const tabs = [
     { id: 'distribution', label: '📊 Distribution Table' },
     { id: 'journal', label: '📖 Achievement Journal', isJournal: true },
-    { id: 'comparison', label: '🔍 Data Check' }
+    { id: 'comparison', label: '🔍 Data Check' },
+    { id: 'judges', label: 'Judge Activity' }
 ];
             
             const navTabs = document.getElementById('navTabs');
@@ -2186,6 +2310,8 @@ function resetComparisonFilters() {
                 }
                 else if (tab.id === 'comparison') {
     tabContent.innerHTML = renderComparisonTab();
+} else if (tab.id === 'judges') {
+    tabContent.innerHTML = renderJudgeActivityTab();
 }
                 content.appendChild(tabContent);
             });
@@ -2209,6 +2335,7 @@ function resetComparisonFilters() {
         }
         
         window.switchTab = switchTab;
+        window.filterJudgeRows = filterJudgeRows;
         window.processFiles = processFiles;
         window.exportCurrentTab = exportCurrentTab;
         window.exportAllTabs = exportAllTabs;
